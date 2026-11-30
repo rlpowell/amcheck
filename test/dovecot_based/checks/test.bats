@@ -7,6 +7,7 @@ setup() {
   export RUST_LOG=${TEST_OVERRIDE_RUST_LOG:-info}
   export AMCHECK_ENVIRONMENT=test
   export AMCHECK_CONFIG_FILE="$thistestdir/settings.json5"
+  export AMCHECK_STATE_FILE="/tmp/state.json"
 
   mail_tempdir="$(temp_make)"
   config_tempdir="$(temp_make)"

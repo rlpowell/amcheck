@@ -13,7 +13,9 @@ impl fmt::Display for Seq {
     }
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Copy)]
+#[derive(
+    Clone, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, Copy, serde::Serialize, serde::Deserialize,
+)]
 pub struct Uid(u32);
 
 impl fmt::Display for Uid {
