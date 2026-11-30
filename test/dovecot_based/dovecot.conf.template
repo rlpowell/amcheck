@@ -1,8 +1,15 @@
 # NOT FOR PRODUCTION USE.  Seriously.
+dovecot_config_version = 2.4.1
+dovecot_storage_version = 2.4.1
 
 #mail_home=/srv/mail/
-mail_location=maildir:##LOCATION##:LAYOUT=fs:INBOX=##LOCATION##/INBOX/:INDEX=##LOCATION##/index/:CONTROL=##LOCATION##/control/:VOLATILEDIR=##LOCATION##/tmp/
-#mail_location=maildir:/srv/mail:LAYOUT=fs:INDEX=/tmp/
+mail_driver = maildir
+mail_path = ##LOCATION##
+mailbox_list_layout = fs
+mail_inbox_path = ##LOCATION##/INBOX/
+mail_index_path = ##LOCATION##/index/
+mail_control_path = ##LOCATION##/control/
+mail_volatile_path = ##LOCATION##/tmp/
 mail_uid=1000
 mail_gid=1000
 
@@ -13,14 +20,14 @@ protocols = imap
 first_valid_uid = 1000
 last_valid_uid = 1000
 
-passdb {
-  driver = static
-  args = password=pass
+passdb static {
+  passdb_driver = static
+  passdb_static_password = pass
 }
 
 ssl=yes
-ssl_cert=<cert.pem
-ssl_key=<key.pem
+ssl_server_cert_file=./cert.pem
+ssl_server_key_file=./key.pem
 
 listen = localhost
 
