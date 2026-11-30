@@ -59,7 +59,7 @@ run_with_fmt() {
 
   assert_line --index 19 --regexp 'amcheck.*Deleting 1 mails.*name.*"delete rsync_backup_wrapper mail".*tree_head_type.*"Action Delete".*tree_head_type.*"MatchCheck .."'
 
-  assert [ ${#lines[@]} -eq 20 ]
+  assert [ ${#lines[@]} -eq 21 ]
 
   assert_success
 

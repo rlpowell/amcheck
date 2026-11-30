@@ -27,6 +27,12 @@ pub struct Mail {
     pub date: time::OffsetDateTime,
 }
 
+#[derive(Debug, Default)]
+struct CheckStats {
+    checks_flagged: usize,
+    mails_flagged: usize,
+}
+
 #[derive(Debug, Error)]
 enum MyError {
     #[error("IMAP error")]
@@ -414,6 +420,8 @@ fn check_storage(
 
     let mails = get_mails(imap_session, &Vec::from_iter(uids));
 
+    let mut stats = CheckStats::default();
+
     // Walk through the list of checks
     for matcher_set in &matcher_sets {
         if matches!(matcher_set.checker_tree, CheckerTree::Stop) {
@@ -449,6 +457,7 @@ fn check_storage(
         run_check_tree(
             noop,
             &matcher_set.name,
+            &mut stats,
             &matcher_set.checker_tree,
             imap_session,
             &checkables,
@@ -456,6 +465,10 @@ fn check_storage(
         )?;
     }
 
+    warn!(
+        "amcheck check complete: {} checks failing, {} mails flagged",
+        stats.checks_flagged, stats.mails_flagged
+    );
     Ok(())
 }
 
@@ -476,6 +489,7 @@ fn print_head_of(tree: &CheckerTree) -> String {
 fn run_check_tree(
     noop: bool,
     name: &str,
+    stats: &mut CheckStats,
     checker_tree: &CheckerTree,
     imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
     mails: &Vec<&Mail>,
@@ -495,9 +509,12 @@ fn run_check_tree(
 
             match action {
                 Action::Alert => {
+                    stats.checks_flagged += 1;
+                    stats.mails_flagged += mails.len();
+
                     warn!("CHECK FAILED for check '{name}' for {} mails; details for first 10 (or fewer) mails follows", mails.len());
-                    for mail in mails.iter().take(9) {
-                        warn!("CHECK FAILED DETAILS for check '{name}': mail from '{}' with subject '{}' and date '{}'!", mail.from_addr, mail.subject, mail.date);
+                    for mail in mails.iter().take(10) {
+                        info!("CHECK FAILED DETAILS for check '{name}': mail from '{}' with subject '{}' and date '{}'!", mail.from_addr, mail.subject, mail.date);
                     }
                 }
                 Action::Nothing => {}
@@ -574,6 +591,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.matched,
                     imap_session,
                     &matched,
@@ -584,6 +602,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.not_matched,
                     imap_session,
                     &not_matched,
@@ -632,6 +651,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.older_than,
                     imap_session,
                     &older,
@@ -642,6 +662,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.younger_than,
                     imap_session,
                     &younger,
@@ -715,6 +736,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.matched,
                     imap_session,
                     &matched,
@@ -725,6 +747,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.not_matched,
                     imap_session,
                     &not_matched,
@@ -801,6 +824,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.matched,
                     imap_session,
                     &matched,
@@ -811,6 +835,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.not_matched,
                     imap_session,
                     &not_matched,
@@ -901,6 +926,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.matched,
                     imap_session,
                     &matched,
@@ -911,6 +937,7 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    stats,
                     &check.not_matched,
                     imap_session,
                     &not_matched,
@@ -932,6 +959,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        stats,
                         &check.greater_than,
                         imap_session,
                         mails,
@@ -942,6 +970,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        stats,
                         &check.less_than,
                         imap_session,
                         mails,
@@ -952,6 +981,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        stats,
                         &check.equal,
                         imap_session,
                         mails,
