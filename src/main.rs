@@ -30,6 +30,7 @@ pub struct Mail {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct CheckState {
     check_name: String,
+    path: String,
     mails: Vec<Mail>,
 }
 
@@ -44,6 +45,8 @@ struct CheckStates {
 enum MyError {
     #[error("IMAP error")]
     Imap,
+    #[error("serde error")]
+    Serde,
     #[error("Mail format error: {0}")]
     MailFormat(&'static str),
     #[error("Date formatting error")]
@@ -124,11 +127,29 @@ fn main() -> Result<(), MyError> {
                 settings.gmail_delete_hack,
             )?;
         }
+        "list" => {
+            list_state()?;
+        }
+        // FIXME: update
         _ => panic!("Sole argument must be either 'move' or 'check'."),
     }
 
     // Be nice to the server and log out
     imap_session.logout().change_context(MyError::Imap)?;
+
+    Ok(())
+}
+
+fn list_state() -> Result<(), MyError> {
+    let states = read_state()?;
+    for state in states {
+        println!(
+            "Bad Check {}\n    bad email count {}\n    path {}\n",
+            state.check_name,
+            state.mails.len(),
+            state.path,
+        );
+    }
 
     Ok(())
 }
@@ -461,9 +482,12 @@ fn check_storage(
             println!("\n\n-------------------------------------\n\n");
         }
 
+        let path = "".to_string();
+
         run_check_tree(
             noop,
             &matcher_set.name,
+            path,
             &mut check_states,
             &matcher_set.checker_tree,
             imap_session,
@@ -477,14 +501,26 @@ fn check_storage(
         check_states.checks_flagged, check_states.mails_flagged
     );
 
-    // Write out the state file
-    let state_path =
-        std::env::var("AMCHECK_STATE_FILE").unwrap_or_else(|_| "./amcheck_state.json".into());
-    let json = serde_json::to_string_pretty(&&check_states.entries)
-        .expect("Failed to serialize check states");
-    std::fs::write(&state_path, json).expect("Failed to write state file");
+    write_state(&check_states.entries)?;
 
     Ok(())
+}
+
+// Read the state file
+fn read_state() -> Result<Vec<CheckState>, MyError> {
+    let state_path =
+        std::env::var("AMCHECK_STATE_FILE").unwrap_or_else(|_| "./amcheck_state.json".into());
+    let data = std::fs::read_to_string(&state_path)
+        .unwrap_or_else(|e| panic!("Couldn't read state file {state_path}: {e}"));
+    serde_json::from_str(&data).change_context(MyError::Serde)
+}
+
+// Write out the state file
+fn write_state(entries: &[CheckState]) -> Result<(), MyError> {
+    let state_path =
+        std::env::var("AMCHECK_STATE_FILE").unwrap_or_else(|_| "./amcheck_state.json".into());
+    let json = serde_json::to_string_pretty(entries).expect("Failed to serialize check states");
+    std::fs::write(&state_path, json).change_context(MyError::Serde)
 }
 
 fn print_head_of(tree: &CheckerTree) -> String {
@@ -492,11 +528,66 @@ fn print_head_of(tree: &CheckerTree) -> String {
         CheckerTree::Stop => "Stop".to_string(),
         CheckerTree::Action(x) => format!("Action {x:?}"),
         CheckerTree::MatchCheck(x) => format!("MatchCheck {:?}", x.matchers),
-        CheckerTree::DateCheck(x) => format!("DateCheck {}", x.days),
-        CheckerTree::CountCheck(x) => format!("CountCheck {}", x.count),
+        CheckerTree::DateCheck(x) => format!("DateCheck {} days", x.days),
+        CheckerTree::CountCheck(x) => format!("CountCheck {} mails", x.count),
         CheckerTree::BodyCheckAny(x) => format!("BodyCheckAny {:?}", x.strings),
-        CheckerTree::BodyCheckAll(x) => format!("BodyCheckAny {:?}", x.strings),
-        CheckerTree::BodyCheckRegex(x) => format!("BodyCheckAny {:?}", x.regex),
+        CheckerTree::BodyCheckAll(x) => format!("BodyCheckAll {:?}", x.strings),
+        CheckerTree::BodyCheckRegex(x) => format!("BodyCheckRegex {:?}", x.regex),
+    }
+}
+
+#[tracing::instrument(skip(imap_session, uids))]
+fn delete_mails(
+    noop: bool,
+    name: &str,
+    imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
+    uids: &Vec<Uid>,
+    gmail_delete_hack: bool,
+) -> Result<(), MyError> {
+    if uids.is_empty() {
+        Ok(())
+    } else {
+        let uids_list = uids
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+
+        if noop {
+            info!(
+                "In noop mode, not deleting {} mails for check '{name}'",
+                uids.len()
+            );
+        } else {
+            info!("Deleting {} mails for check '{name}'", uids.len());
+
+            if gmail_delete_hack {
+                // As of Dec 2024, (1) deleting things in gmail doesn't actually
+                // delete them, even if you have your imap settings correct and (2)
+                // move to trash crashes (see
+                // https://github.com/d99kris/nmail/issues/172 ) ; this works
+                // around both issues.
+                imap_session
+                    .uid_copy(&uids_list, "[Gmail]/Trash")
+                    .change_context(MyError::Imap)?;
+                imap_session.expunge().change_context(MyError::Imap)?;
+            }
+
+            imap_session
+                .uid_store(&uids_list, "+FLAGS (\\Deleted)")
+                .change_context(MyError::Imap)?;
+            imap_session.expunge().change_context(MyError::Imap)?;
+        }
+
+        Ok(())
+    }
+}
+
+fn branch_path(path: &str, node_desc: &str, branch_name: &str, mail_count: usize) -> String {
+    if path.is_empty() {
+        format!("{node_desc} -> {branch_name} ({mail_count} mails)")
+    } else {
+        format!("{path} / {node_desc} -> {branch_name} ({mail_count} mails)")
     }
 }
 
@@ -504,6 +595,7 @@ fn print_head_of(tree: &CheckerTree) -> String {
 fn run_check_tree(
     noop: bool,
     name: &str,
+    path: String,
     check_states: &mut CheckStates,
     checker_tree: &CheckerTree,
     imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
@@ -528,6 +620,7 @@ fn run_check_tree(
                     check_states.mails_flagged += mails.len();
                     check_states.entries.push(CheckState {
                         check_name: name.to_string(),
+                        path,
                         mails: mails.iter().map(|m| (**m).clone()).collect(),
                     });
 
@@ -541,39 +634,9 @@ fn run_check_tree(
                     info!("Check '{name}' passed with {} mails", mails.len());
                 }
                 Action::Delete => {
-                    if !mails.is_empty() {
-                        let uids_list = mails
-                            .iter()
-                            .map(|x| x.uid.to_string())
-                            .collect::<Vec<_>>()
-                            .join(",");
+                    let uids = mails.iter().map(|x| x.uid).collect::<Vec<_>>();
 
-                        if noop {
-                            info!(
-                                "In noop mode, not deleting {} mails for check '{name}'",
-                                mails.len()
-                            );
-                        } else {
-                            info!("Deleting {} mails for check '{name}'", mails.len());
-
-                            if gmail_delete_hack {
-                                // As of Dec 2024, (1) deleting things in gmail doesn't actually
-                                // delete them, even if you have your imap settings correct and (2)
-                                // move to trash crashes (see
-                                // https://github.com/d99kris/nmail/issues/172 ) ; this works
-                                // around both issues.
-                                imap_session
-                                    .uid_copy(&uids_list, "[Gmail]/Trash")
-                                    .change_context(MyError::Imap)?;
-                                imap_session.expunge().change_context(MyError::Imap)?;
-                            }
-
-                            imap_session
-                                .uid_store(&uids_list, "+FLAGS (\\Deleted)")
-                                .change_context(MyError::Imap)?;
-                            imap_session.expunge().change_context(MyError::Imap)?;
-                        }
-                    }
+                    delete_mails(noop, name, imap_session, &uids, gmail_delete_hack)?;
                 }
             }
         }
@@ -610,6 +673,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "matched",
+                        matched.len(),
+                    ),
                     check_states,
                     &check.matched,
                     imap_session,
@@ -621,6 +690,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "not matched",
+                        not_matched.len(),
+                    ),
                     check_states,
                     &check.not_matched,
                     imap_session,
@@ -670,6 +745,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "older than",
+                        older.len(),
+                    ),
                     check_states,
                     &check.older_than,
                     imap_session,
@@ -681,6 +762,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "younger than",
+                        younger.len(),
+                    ),
                     check_states,
                     &check.younger_than,
                     imap_session,
@@ -755,6 +842,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "matched",
+                        matched.len(),
+                    ),
                     check_states,
                     &check.matched,
                     imap_session,
@@ -766,6 +859,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "not matched",
+                        not_matched.len(),
+                    ),
                     check_states,
                     &check.not_matched,
                     imap_session,
@@ -843,6 +942,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "matched",
+                        matched.len(),
+                    ),
                     check_states,
                     &check.matched,
                     imap_session,
@@ -854,6 +959,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "not matched",
+                        not_matched.len(),
+                    ),
                     check_states,
                     &check.not_matched,
                     imap_session,
@@ -945,6 +1056,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "matched",
+                        matched.len(),
+                    ),
                     check_states,
                     &check.matched,
                     imap_session,
@@ -956,6 +1073,12 @@ fn run_check_tree(
                 run_check_tree(
                     noop,
                     name,
+                    branch_path(
+                        &path,
+                        &print_head_of(checker_tree),
+                        "not matched",
+                        not_matched.len(),
+                    ),
                     check_states,
                     &check.not_matched,
                     imap_session,
@@ -978,6 +1101,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        branch_path(&path, &print_head_of(checker_tree), "greater", mails.len()),
                         check_states,
                         &check.greater_than,
                         imap_session,
@@ -989,6 +1113,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        branch_path(&path, &print_head_of(checker_tree), "less", mails.len()),
                         check_states,
                         &check.less_than,
                         imap_session,
@@ -1000,6 +1125,7 @@ fn run_check_tree(
                     run_check_tree(
                         noop,
                         name,
+                        branch_path(&path, &print_head_of(checker_tree), "equal", mails.len()),
                         check_states,
                         &check.equal,
                         imap_session,
