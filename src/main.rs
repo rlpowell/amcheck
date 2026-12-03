@@ -27,7 +27,7 @@ pub struct Mail {
     pub date: time::OffsetDateTime,
 }
 
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct CheckState {
     check_name: String,
     path: String,
@@ -36,9 +36,8 @@ struct CheckState {
 
 #[derive(Debug, Default)]
 struct CheckStates {
-    checks_flagged: usize,
-    mails_flagged: usize,
     entries: Vec<CheckState>,
+    deleted_uids: std::collections::HashSet<Uid>,
 }
 
 #[derive(Debug, Error)]
@@ -53,6 +52,8 @@ enum MyError {
     DateFormatting,
     #[error("Could not subtract {0} days from now.")]
     DateSubtraction(i64),
+    #[error("Mail with UID {0} not found; it may have been deleted since, or during, the last 'check' run")]
+    MailNotFound(Uid),
 }
 
 #[tracing::instrument]
@@ -130,6 +131,18 @@ fn main() -> Result<(), MyError> {
         "list" => {
             list_state()?;
         }
+        "show" => {
+            let check_index: usize = args[2].parse().expect("Second argument must be a number.");
+            let mail_index: usize = args
+                .get(3)
+                .map_or(1, |s| s.parse().expect("Third argument must be a number."));
+            show_command(
+                &mut imap_session,
+                &settings.storage_folder_name,
+                check_index,
+                mail_index,
+            )?;
+        }
         // FIXME: update
         _ => panic!("Sole argument must be either 'move' or 'check'."),
     }
@@ -140,11 +153,86 @@ fn main() -> Result<(), MyError> {
     Ok(())
 }
 
+fn show_command(
+    imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
+    storage_folder_name: &str,
+    check_index: usize,
+    mail_index: usize,
+) -> Result<(), MyError> {
+    let states = read_state()?;
+
+    let state = check_index
+        .checked_sub(1)
+        .and_then(|i| states.get(i))
+        .unwrap_or_else(|| {
+            panic!(
+                "No such check: {check_index} (valid range: 1..={})",
+                states.len()
+            )
+        });
+
+    let state_mail = mail_index
+        .checked_sub(1)
+        .and_then(|i| state.mails.get(i))
+        .unwrap_or_else(|| {
+            panic!(
+                "No such mail: {mail_index} (valid range: 1..={})",
+                state.mails.len()
+            )
+        });
+
+    imap_session
+        .select(storage_folder_name)
+        .change_context(MyError::Imap)?;
+
+    let raw_mail = imap_session
+        .uid_fetch(state_mail.uid.to_string(), "BODY.PEEK[TEXT]")
+        .expect("Couldn't fetch mails!");
+
+    let mail = raw_mail
+        .iter()
+        .next()
+        .ok_or(MyError::MailNotFound(state_mail.uid))?;
+
+    let body = match mail.text() {
+        Some(x) => std::str::from_utf8(x)
+            .unwrap_or_else(|err| {
+                panic!(
+                    "Mail body was not valid utf-8\n\nerror is: {err}\n\nfrom_addr: {}, subject: {}, date: {}",
+                    state_mail.from_addr,
+                    state_mail.subject,
+                    state_mail.date
+                )
+            })
+        .to_string(),
+        None => {
+            // Was not able to trigger this in testing without doing obviously wrong things
+            // like not fetching the body at all.
+            panic!(
+                "Mail has no body\n\nfrom_addr: {}, subject: {}, date: {}",
+                state_mail.from_addr,
+                state_mail.subject,
+                state_mail.date
+            )
+        }
+    };
+
+    println!("\n\n");
+    println!("Subject: {}", state_mail.subject);
+    println!("Date: {}", state_mail.date);
+    println!("From: {}", state_mail.from_addr);
+    println!("\n\n");
+    println!("body: {}", body);
+
+    Ok(())
+}
+
 fn list_state() -> Result<(), MyError> {
     let states = read_state()?;
-    for state in states {
+    for (i, state) in states.iter().enumerate() {
         println!(
-            "Bad Check {}\n    bad email count {}\n    path {}\n",
+            "{}: Bad Check {}\n    final remaining bad email count {}\n    path {}\n",
+            i + 1,
             state.check_name,
             state.mails.len(),
             state.path,
@@ -496,9 +584,21 @@ fn check_storage(
         )?;
     }
 
+    // Drop all mails that have been deleted from other rules from our state data
+    for entry in &mut check_states.entries {
+        entry
+            .mails
+            .retain(|m| !check_states.deleted_uids.contains(&m.uid));
+    }
+
     warn!(
         "amcheck check complete: {} checks failing, {} mails flagged",
-        check_states.checks_flagged, check_states.mails_flagged
+        check_states.entries.len(),
+        check_states
+            .entries
+            .iter()
+            .map(|e| e.mails.len())
+            .sum::<usize>()
     );
 
     write_state(&check_states.entries)?;
@@ -616,12 +716,13 @@ fn run_check_tree(
 
             match action {
                 Action::Alert => {
-                    check_states.checks_flagged += 1;
-                    check_states.mails_flagged += mails.len();
+                    let mut state_mails: Vec<Mail> = mails.iter().map(|m| (**m).clone()).collect();
+                    state_mails.sort_by_key(|m: &Mail| std::cmp::Reverse(m.date));
+
                     check_states.entries.push(CheckState {
                         check_name: name.to_string(),
                         path,
-                        mails: mails.iter().map(|m| (**m).clone()).collect(),
+                        mails: state_mails,
                     });
 
                     warn!("CHECK FAILED for check '{name}' for {} mails; details for first 10 (or fewer) mails follows", mails.len());
@@ -635,6 +736,10 @@ fn run_check_tree(
                 }
                 Action::Delete => {
                     let uids = mails.iter().map(|x| x.uid).collect::<Vec<_>>();
+
+                    if !noop {
+                        check_states.deleted_uids.extend(uids.iter().copied());
+                    }
 
                     delete_mails(noop, name, imap_session, &uids, gmail_delete_hack)?;
                 }
@@ -1014,27 +1119,27 @@ fn run_check_tree(
                     let assoc_mail = &mails_by_uid[&(u32::from(uid))];
 
                     let body = match mail.text() {
-                    Some(x) => std::str::from_utf8(x)
-                        .unwrap_or_else(|err| {
+                        Some(x) => std::str::from_utf8(x)
+                            .unwrap_or_else(|err| {
+                                panic!(
+                                    "Mail body was not valid utf-8\n\nerror is: {err}\n\nfrom_addr: {}, subject: {}, date: {}",
+                                    assoc_mail.from_addr,
+                                    assoc_mail.subject,
+                                    assoc_mail.date
+                                )
+                            })
+                        .to_string(),
+                        None => {
+                            // Was not able to trigger this in testing without doing obviously wrong things
+                            // like not fetching the body at all.
                             panic!(
-                                "Mail body was not valid utf-8\n\nerror is: {err}\n\nfrom_addr: {}, subject: {}, date: {}",
+                                "Mail has no body\n\nfrom_addr: {}, subject: {}, date: {}",
                                 assoc_mail.from_addr,
                                 assoc_mail.subject,
                                 assoc_mail.date
                             )
-                        })
-                        .to_string(),
-                    None => {
-                        // Was not able to trigger this in testing without doing obviously wrong things
-                        // like not fetching the body at all.
-                        panic!(
-                            "Mail has no body\n\nfrom_addr: {}, subject: {}, date: {}",
-                            assoc_mail.from_addr,
-                            assoc_mail.subject,
-                            assoc_mail.date
-                        )
-                    }
-                };
+                        }
+                    };
 
                     if check.regex.is_match(&body) {
                         matched.push(*assoc_mail);

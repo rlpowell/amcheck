@@ -7,10 +7,11 @@ setup() {
   export RUST_LOG=${TEST_OVERRIDE_RUST_LOG:-info}
   export AMCHECK_ENVIRONMENT=test
   export AMCHECK_CONFIG_FILE="$thistestdir/settings.json5"
-  export AMCHECK_STATE_FILE="/tmp/state.json"
 
   mail_tempdir="$(temp_make)"
   config_tempdir="$(temp_make)"
+
+  export AMCHECK_STATE_FILE="$config_tempdir/state.json"
 
 }
 
@@ -64,17 +65,22 @@ run_with_fmt() {
 
   assert_success
 
-  run $testingdir/dovecot_based/maildir_diff.sh "$mail_tempdir" "$thistestdir/target_mail/"
-  assert_success
-
   run run_with_fmt list
 
-  assert_line --index 2 'Bad Check Artificial BodyCheckAny bad email count 4 path BodyCheckAny ["Error", "damaged", "moo"] -> matched (4 mails)'
-  assert_line --index 3 'Bad Check Artificial BodyCheckAll bad email count 1 path BodyCheckAll ["catalog", "moo", "cow"] -> matched (1 mails)'
-  assert_line --index 4 'Bad Check Artificial BodyCheckRegex bad email count 1 path  / BodyCheckRegex Regex("Server Error.*node") -> matched'
-  assert_line --index 5 'Bad Check Check for shallow count 0 failure bad email count 0 path BodyCheckAll ["wibble"] -> matched (0 mails) / DateCheck 1 days -> older than (0 mails) / BodyCheckAll ["in"] -> matched (0 mails) / CountCheck 1 -> Less'
-  assert_line --index 6 'Bad Check Check for deep count 0 failure bad email count 0 path BodyCheckAll ["alert panic"] -> not matched (4 mails) / DateCheck 1 days -> older than (3 mails) / BodyCheckAll ["wibble"] -> matched (0 mails) / CountCheck 1 -> Less'
-  assert_line --index 7 'Bad Check Puppet Runs OK And At Least Once In The Past Day bad email count 1 path BodyCheckAll ["Notice: Applied catalog in"] -> not matched (1 mails)'
+  assert_line --index 2 '1: Bad Check Artificial BodyCheckAny final remaining bad email count 2 path BodyCheckAny ["Error", "damaged", "moo"] -> matched (4 mails)'
+  assert_line --index 3 '2: Bad Check Artificial BodyCheckAll final remaining bad email count 0 path BodyCheckAll ["catalog", "moo", "cow"] -> matched (1 mails)'
+  assert_line --index 4 '3: Bad Check Artificial BodyCheckRegex final remaining bad email count 1 path BodyCheckRegex Regex("Server Error.*node") -> matched (1 mails)'
+  assert_line --index 5 '4: Bad Check Check for shallow count 0 failure final remaining bad email count 0 path BodyCheckAll ["wibble"] -> matched (0 mails) / DateCheck 1 days -> older than (0 mails) / BodyCheckAll ["in"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails)'
+  assert_line --index 6 '5: Bad Check Check for deep count 0 failure final remaining bad email count 0 path BodyCheckAll ["alert panic"] -> not matched (4 mails) / DateCheck 1 days -> older than (3 mails) / BodyCheckAll ["wibble"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails)'
+  assert_line --index 7 '6: Bad Check Puppet Runs OK And At Least Once In The Past Day final remaining bad email count 1 path BodyCheckAll ["Notice: Applied catalog in"] -> not matched (1 mails)'
+
+  run run_with_fmt show 1 2
+
+  assert_line --index 2 'Subject: Does Not Match For Puppet Date: 1999-01-01 12:16:25.0 -08:00:00 From: "" <not.a.puppet.match@test.org>'
+  assert_line --index 3 --partial 'Notice: Applied catalog in 15.28 second'
+
+  run $testingdir/dovecot_based/maildir_diff.sh "$mail_tempdir" "$thistestdir/target_mail/"
+  assert_success
 }
 
 teardown() {
