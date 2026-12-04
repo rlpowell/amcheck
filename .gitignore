@@ -12,3 +12,4 @@ test/dovecot_based/local_only_move
 
 .container_history
 .ignore
+amcheck_state.json

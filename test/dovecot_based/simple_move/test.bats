@@ -9,8 +9,10 @@ setup() {
   export AMCHECK_CONFIG_FILE="$thistestdir/settings.json5"
   export AMCHECK_STATE_FILE="/tmp/state.json"
 
-  mail_tempdir="$(temp_make)"
-  config_tempdir="$(temp_make)"
+  tempdir_parent="$(temp_make)"
+  mail_tempdir="$tempdir_parent/mail"
+  config_tempdir="$tempdir_parent/config"
+  mkdir -p "$mail_tempdir" "$config_tempdir"
 }
 
 @test "simple mover test" {
@@ -22,7 +24,7 @@ setup() {
   refute_output --partial "warning"
   assert_success
 
-  run $testingdir/dovecot_based/maildir_diff.sh "$mail_tempdir" "$thistestdir/target_mail/"
+  run "$testingdir/dovecot_based/maildir_diff.sh" "$mail_tempdir" "$thistestdir/target_mail/"
   assert_success
 }
 
@@ -33,7 +35,7 @@ teardown() {
   # Note the existence of BATSLIB_TEMP_PRESERVE and
   # BATSLIB_TEMP_PRESERVE_ON_FAILURE ; see 
   # https://github.com/ztombol/bats-file?tab=readme-ov-file#working-with-temporary-directories
-  temp_del "$config_tempdir"
+  #
   # The "yes" is in answer to "rm: remove write-protected regular empty file?"
-  yes | temp_del "$mail_tempdir"
+  yes | temp_del "$tempdir_parent"
 }

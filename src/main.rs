@@ -3,7 +3,6 @@ use core::panic;
 use secrecy::ExposeSecret;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::env;
 
 use amcheck::configuration::{
     get_configuration, get_environment, Action, CheckerTree, Filter, Handler, MatcherPart,
@@ -18,6 +17,45 @@ use thiserror::Error;
 
 use tracing::{debug, enabled, error, info, trace, warn, Level};
 use tracing_subscriber::EnvFilter;
+
+use clap;
+
+#[derive(clap::Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Move matching mails from INBOX to the storage folder
+    Move {
+        /// Don't actually move anything, just report what would happen
+        #[arg(long)]
+        noop: bool,
+    },
+    /// Check all mails in storage against the configured rules
+    Check {
+        /// Don't actually change anything, just report what would happen
+        #[arg(long)]
+        noop: bool,
+    },
+    /// List currently-flagged problems from the last check run
+    List,
+    /// Show one mail's body from a flagged check (mail_index defaults to 1, newest first)
+    Show {
+        check_index: std::num::NonZeroUsize,
+        #[arg(default_value_t = std::num::NonZeroUsize::new(1).unwrap())]
+        mail_index: std::num::NonZeroUsize,
+    },
+    /// Delete all mails behind a flagged check
+    Delete {
+        check_index: std::num::NonZeroUsize,
+        /// Don't actually delete anything, just report what would happen
+        #[arg(long)]
+        noop: bool,
+    },
+}
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Mail {
@@ -69,7 +107,12 @@ fn main() -> Result<(), MyError> {
 
     debug!("Settings: {:#?}", settings);
 
-    let args: Vec<String> = env::args().collect();
+    let cli = <Cli as clap::Parser>::parse();
+
+    // If the command is list, run it here to save us an unnecessary imap connection
+    if let Command::List = cli.command {
+        return list_state();
+    }
 
     let mut client = imap::ClientBuilder::new(settings.imapserver, 993);
     if get_environment() == amcheck::configuration::Environment::Test {
@@ -89,62 +132,40 @@ fn main() -> Result<(), MyError> {
         imap_session.debug = true;
     }
 
-    match args[1].as_str() {
-        "move" => {
-            move_to_storage(
-                &mut imap_session,
-                settings.handlers,
-                &settings.inbox_name,
-                &settings.storage_folder_name,
-                settings.days_back,
-                false,
-            )?;
-        }
-        "move_noop" => {
-            move_to_storage(
-                &mut imap_session,
-                settings.handlers,
-                &settings.inbox_name,
-                &settings.storage_folder_name,
-                settings.days_back,
-                true,
-            )?;
-        }
-        "check" => {
-            check_storage(
-                &mut imap_session,
-                settings.handlers,
-                &settings.storage_folder_name,
-                false,
-                settings.gmail_delete_hack,
-            )?;
-        }
-        "check_noop" => {
-            check_storage(
-                &mut imap_session,
-                settings.handlers,
-                &settings.storage_folder_name,
-                true,
-                settings.gmail_delete_hack,
-            )?;
-        }
-        "list" => {
-            list_state()?;
-        }
-        "show" => {
-            let check_index: usize = args[2].parse().expect("Second argument must be a number.");
-            let mail_index: usize = args
-                .get(3)
-                .map_or(1, |s| s.parse().expect("Third argument must be a number."));
-            show_command(
-                &mut imap_session,
-                &settings.storage_folder_name,
-                check_index,
-                mail_index,
-            )?;
-        }
-        // FIXME: update
-        _ => panic!("Sole argument must be either 'move' or 'check'."),
+    match cli.command {
+        Command::Move { noop } => move_to_storage(
+            &mut imap_session,
+            settings.handlers,
+            &settings.inbox_name,
+            &settings.storage_folder_name,
+            settings.days_back,
+            noop,
+        )?,
+        Command::Check { noop } => check_storage(
+            &mut imap_session,
+            settings.handlers,
+            &settings.storage_folder_name,
+            noop,
+            settings.gmail_delete_hack,
+        )?,
+        // List was handled above already
+        Command::List => unreachable!(),
+        Command::Show {
+            check_index,
+            mail_index,
+        } => show_command(
+            &mut imap_session,
+            &settings.storage_folder_name,
+            check_index,
+            mail_index,
+        )?,
+        Command::Delete { check_index, noop } => delete_command(
+            &mut imap_session,
+            noop,
+            &settings.storage_folder_name,
+            check_index,
+            settings.gmail_delete_hack,
+        )?,
     }
 
     // Be nice to the server and log out
@@ -153,33 +174,73 @@ fn main() -> Result<(), MyError> {
     Ok(())
 }
 
+fn delete_command(
+    imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
+    noop: bool,
+    storage_folder_name: &str,
+    check_index: std::num::NonZeroUsize,
+    gmail_delete_hack: bool,
+) -> Result<(), MyError> {
+    let mut states = read_state()?;
+    let state = states.get(check_index.get() - 1).unwrap_or_else(|| {
+        panic!(
+            "No such check: {check_index} (valid range: 1..={})",
+            states.len()
+        )
+    });
+
+    if noop {
+        println!(
+            "Would delete {} mails for check '{}':",
+            state.mails.len(),
+            state.check_name
+        );
+        for mail in &state.mails {
+            println!("  {} | {} | {}", mail.date, mail.from_addr, mail.subject);
+        }
+    } else {
+        imap_session
+            .select(storage_folder_name)
+            .change_context(MyError::Imap)?;
+
+        let uids: Vec<Uid> = state.mails.iter().map(|m| m.uid).collect();
+        delete_mails(
+            false,
+            &state.check_name,
+            imap_session,
+            &uids,
+            gmail_delete_hack,
+        )?;
+
+        // We already checked that this subtraction was safe above
+        states.remove(check_index.get() - 1);
+        write_state(&states)?;
+    }
+
+    Ok(())
+}
+
 fn show_command(
     imap_session: &mut imap::Session<Box<dyn imap::ImapConnection>>,
     storage_folder_name: &str,
-    check_index: usize,
-    mail_index: usize,
+    check_index: std::num::NonZeroUsize,
+    mail_index: std::num::NonZeroUsize,
 ) -> Result<(), MyError> {
     let states = read_state()?;
 
-    let state = check_index
-        .checked_sub(1)
-        .and_then(|i| states.get(i))
-        .unwrap_or_else(|| {
-            panic!(
-                "No such check: {check_index} (valid range: 1..={})",
-                states.len()
-            )
-        });
+    let state = states.get(check_index.get() - 1).unwrap_or_else(|| {
+        panic!(
+            "No such check: {check_index} (valid range: 1..={})",
+            states.len()
+        )
+    });
 
-    let state_mail = mail_index
-        .checked_sub(1)
-        .and_then(|i| state.mails.get(i))
-        .unwrap_or_else(|| {
-            panic!(
-                "No such mail: {mail_index} (valid range: 1..={})",
-                state.mails.len()
-            )
-        });
+    let state_mail = state.mails.get(mail_index.get() - 1).unwrap_or_else(|| {
+        panic!(
+            "No such mail: {mail_index} (valid range: 1..={})",
+            state.mails.len()
+        )
+    });
 
     imap_session
         .select(storage_folder_name)

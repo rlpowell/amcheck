@@ -7,9 +7,12 @@ setup() {
   export RUST_LOG=${TEST_OVERRIDE_RUST_LOG:-info}
   export AMCHECK_ENVIRONMENT=test
   export AMCHECK_CONFIG_FILE="$thistestdir/settings.json5"
+  export BATSLIB_TEMP_PRESERVE_ON_FAILURE=1
 
-  mail_tempdir="$(temp_make)"
-  config_tempdir="$(temp_make)"
+  tempdir_parent="$(temp_make)"
+  mail_tempdir="$tempdir_parent/mail"
+  config_tempdir="$tempdir_parent/config"
+  mkdir -p "$mail_tempdir" "$config_tempdir"
 
   export AMCHECK_STATE_FILE="$config_tempdir/state.json"
 
@@ -74,12 +77,27 @@ run_with_fmt() {
   assert_line --index 6 '5: Bad Check Check for deep count 0 failure final remaining bad email count 0 path BodyCheckAll ["alert panic"] -> not matched (4 mails) / DateCheck 1 days -> older than (3 mails) / BodyCheckAll ["wibble"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails)'
   assert_line --index 7 '6: Bad Check Puppet Runs OK And At Least Once In The Past Day final remaining bad email count 1 path BodyCheckAll ["Notice: Applied catalog in"] -> not matched (1 mails)'
 
+  assert_success
+
   run run_with_fmt show 1 2
 
   assert_line --index 2 'Subject: Does Not Match For Puppet Date: 1999-01-01 12:16:25.0 -08:00:00 From: "" <not.a.puppet.match@test.org>'
   assert_line --index 3 --partial 'Notice: Applied catalog in 15.28 second'
 
-  run $testingdir/dovecot_based/maildir_diff.sh "$mail_tempdir" "$thistestdir/target_mail/"
+  assert_success
+
+  run "$testingdir/dovecot_based/maildir_diff.sh" "$mail_tempdir" "$thistestdir/target_mail_1/"
+
+  assert_success
+
+  run run_with_fmt delete 1
+
+  assert_line --index 2 --partial "Deleting 2 mails for check 'Artificial BodyCheckAny'"
+
+  assert_success
+
+  run "$testingdir/dovecot_based/maildir_diff.sh" "$mail_tempdir" "$thistestdir/target_mail_2/"
+
   assert_success
 }
 
@@ -90,7 +108,7 @@ teardown() {
   # Note the existence of BATSLIB_TEMP_PRESERVE and
   # BATSLIB_TEMP_PRESERVE_ON_FAILURE ; see 
   # https://github.com/ztombol/bats-file?tab=readme-ov-file#working-with-temporary-directories
-  temp_del "$config_tempdir"
+  #
   # The "yes" is in answer to "rm: remove write-protected regular empty file?"
-  yes | temp_del "$mail_tempdir"
+  yes | temp_del "$tempdir_parent"
 }

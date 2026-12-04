@@ -8,11 +8,21 @@ Look at [the puppet handler description below](#the-puppet-handler-example), whi
 
 # Basic Usage
 
-amcheck has two modes; `move` and `check`.  Give those words as the first argument when you run it; it takes no other arguments, everything else is done by config file.
+amcheck's mode is given as the first argument: `move`, `check`, `list`, `show`, or `delete`.  `move` and `check` take no further arguments; everything else about them is config file driven.  `list`, `show`, and `delete` are described below.
+
+`move`, `check` and `delete` all can make changes, and take a --noop argument to only print what they would change.
 
 In `move` mode, amcheck moves all the mails you've say you want it to be in charge of from you (by default) `INBOX` imap folder to your (by default) `amcheck_storage` IMAP folder.  This is intended to be run many times a day, to keep your inbox clean of automated emails.  It typically runs quickly (20 seconds or so).
 
 In `check` mode, amcheck checks all the mails in the storage folder against the rules you've specified, and calls out any that don't look right, or calls out if it hasn't seen a mail you've told it to expect.  For me, with 96 rules, this typically takes about 5 minutes.  This scales with number of rules and complexity of them, and scales sharply with usage of email body regex checks.
+
+# Reviewing And Resolving Problems
+
+Every `check` run writes a state file (`./amcheck_state.json` by default; override with `AMCHECK_STATE_FILE`) listing everything it flagged, each as a numbered entry.  Three more modes read and act on that file instead of re-running the checks:
+
+- `list` prints a numbered summary of every flagged check
+- `show <N> [M]` prints mail `M` (default 1, newest first) from flagged check `N`, fetching its body live from IMAP
+- `delete <N>` deletes every mail behind flagged check `N` and drops it from the list
 
 # Logging
 
