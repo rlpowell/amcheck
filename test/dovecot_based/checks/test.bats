@@ -81,8 +81,9 @@ run_with_fmt() {
 
   run run_with_fmt show 1 2
 
-  assert_line --index 2 'Subject: Does Not Match For Puppet Date: 1999-01-01 12:16:25.0 -08:00:00 From: "" <not.a.puppet.match@test.org>'
-  assert_line --index 3 --partial 'Notice: Applied catalog in 15.28 second'
+  assert_line --index 2 '1: Bad Check Artificial BodyCheckAny final remaining bad email count 2 path BodyCheckAny ["Error", "damaged", "moo"] -> matched (4 mails)'
+  assert_line --index 3 'Subject: Does Not Match For Puppet Date: 1999-01-01 12:16:25.0 -08:00:00 From: "" <not.a.puppet.match@test.org>'
+  assert_line --index 4 --partial 'Notice: Applied catalog in 15.28 second'
 
   assert_success
 

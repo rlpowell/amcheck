@@ -278,6 +278,13 @@ fn show_command(
         }
     };
 
+    println!(
+        "\n{}: Bad Check {}\n    final remaining bad email count {}\n    path {}\n\n",
+        check_index,
+        state.check_name,
+        state.mails.len(),
+        state.path,
+    );
     println!("\n\n");
     println!("Subject: {}", state_mail.subject);
     println!("Date: {}", state_mail.date);
