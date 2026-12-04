@@ -298,12 +298,20 @@ fn show_command(
 fn list_state() -> Result<(), MyError> {
     let states = read_state()?;
     for (i, state) in states.iter().enumerate() {
+        let most_recent: String;
+        if state.mails.len() > 0 {
+            most_recent = state.mails[0].date.to_string();
+        } else {
+            most_recent = "NONE".to_string();
+        }
+
         println!(
-            "{}: Bad Check {}\n    final remaining bad email count {}\n    path {}\n",
+            "{}: Bad Check {}\n    final remaining bad email count {}\n    path {}\n    most recent email {}\n",
             i + 1,
             state.check_name,
             state.mails.len(),
             state.path,
+            most_recent,
         );
     }
 

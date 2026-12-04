@@ -70,12 +70,12 @@ run_with_fmt() {
 
   run run_with_fmt list
 
-  assert_line --index 2 '1: Bad Check Artificial BodyCheckAny final remaining bad email count 2 path BodyCheckAny ["Error", "damaged", "moo"] -> matched (4 mails)'
-  assert_line --index 3 '2: Bad Check Artificial BodyCheckAll final remaining bad email count 0 path BodyCheckAll ["catalog", "moo", "cow"] -> matched (1 mails)'
-  assert_line --index 4 '3: Bad Check Artificial BodyCheckRegex final remaining bad email count 1 path BodyCheckRegex Regex("Server Error.*node") -> matched (1 mails)'
-  assert_line --index 5 '4: Bad Check Check for shallow count 0 failure final remaining bad email count 0 path BodyCheckAll ["wibble"] -> matched (0 mails) / DateCheck 1 days -> older than (0 mails) / BodyCheckAll ["in"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails)'
-  assert_line --index 6 '5: Bad Check Check for deep count 0 failure final remaining bad email count 0 path BodyCheckAll ["alert panic"] -> not matched (4 mails) / DateCheck 1 days -> older than (3 mails) / BodyCheckAll ["wibble"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails)'
-  assert_line --index 7 '6: Bad Check Puppet Runs OK And At Least Once In The Past Day final remaining bad email count 1 path BodyCheckAll ["Notice: Applied catalog in"] -> not matched (1 mails)'
+  assert_line --index 2 '1: Bad Check Artificial BodyCheckAny final remaining bad email count 2 path BodyCheckAny ["Error", "damaged", "moo"] -> matched (4 mails) most recent email 2023-01-01 12:16:25.0 -08:00:00'
+  assert_line --index 3 '2: Bad Check Artificial BodyCheckAll final remaining bad email count 0 path BodyCheckAll ["catalog", "moo", "cow"] -> matched (1 mails) most recent email NONE'
+  assert_line --index 4 '3: Bad Check Artificial BodyCheckRegex final remaining bad email count 1 path BodyCheckRegex Regex("Server Error.*node") -> matched (1 mails) most recent email 2023-01-01 12:16:25.0 -08:00:00'
+  assert_line --index 5 '4: Bad Check Check for shallow count 0 failure final remaining bad email count 0 path BodyCheckAll ["wibble"] -> matched (0 mails) / DateCheck 1 days -> older than (0 mails) / BodyCheckAll ["in"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails) most recent email NONE'
+  assert_line --index 6 '5: Bad Check Check for deep count 0 failure final remaining bad email count 0 path BodyCheckAll ["alert panic"] -> not matched (4 mails) / DateCheck 1 days -> older than (3 mails) / BodyCheckAll ["wibble"] -> matched (0 mails) / CountCheck 1 mails -> less (0 mails) most recent email NONE'
+  assert_line --index 7 '6: Bad Check Puppet Runs OK And At Least Once In The Past Day final remaining bad email count 1 path BodyCheckAll ["Notice: Applied catalog in"] -> not matched (1 mails) most recent email 2023-01-01 12:16:25.0 -08:00:00'
 
   assert_success
 
