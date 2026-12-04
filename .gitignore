@@ -6,8 +6,7 @@
 .git
 
 /target
-settings/prod.json5
-settings/prod.pkl
+settings/prod.*
 test/dovecot_based/local_only_move
 
 .container_history

@@ -290,7 +290,7 @@ fn show_command(
     println!("Date: {}", state_mail.date);
     println!("From: {}", state_mail.from_addr);
     println!("\n\n");
-    println!("body: {}", body);
+    println!("{}", body);
 
     Ok(())
 }
